@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Create a poll</title>
+</head>
+<body>
+  <h1>Create a poll</h1>
+  <form method="post" action="/api/polls">
+    <p><label>Wallet address <input name="wallet" required></label></p>
+    <p><label>Question <input name="question" required></label></p>
+    <p><label>Option 1 <input name="options" required></label></p>
+    <p><label>Option 2 <input name="options" required></label></p>
+    <p><label>Deadline (Unix time in seconds) <input type="number" name="deadline" required></label></p>
+    <button>Create poll</button>
+  </form>
+</body>
+</html>

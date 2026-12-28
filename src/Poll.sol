@@ -27,6 +27,11 @@ contract Poll {
 
     uint256 public constant MIN_OPTIONS = 2;
     uint256 public constant MAX_OPTIONS = 10;
+    // Text limits are in bytes: one per plain English character, more for accents and emoji.
+    uint256 public constant MAX_QUESTION_LENGTH = 256;
+    uint256 public constant MAX_OPTION_LENGTH = 80;
+    uint256 public constant MIN_DURATION = 1 hours;
+    uint256 public constant MAX_DURATION = 90 days;
     string public constant TAG = "Public";
 
     /// @notice Server key that signs registration permits (D9).
@@ -38,7 +43,7 @@ contract Poll {
     uint256 public pollCount;
     mapping(uint256 => PollInfo) private polls;
     mapping(uint256 => mapping(uint256 => uint256)) private tally; // pollId => option => votes
-    mapping(uint256 => uint256) public totalVotes;                 // pollId => votes cast
+    mapping(uint256 => uint256) private voteCount;                 // pollId => votes cast
     mapping(uint256 => mapping(address => bool)) public hasVoted;  // pollId => wallet => voted
 
     mapping(address => uint256) public registeredAt; // 0 if not registered
@@ -92,11 +97,16 @@ contract Poll {
     ) external returns (uint256 pollId) {
         _requireActive(msg.sender);
         require(bytes(question).length > 0, "Empty question");
+        require(bytes(question).length <= MAX_QUESTION_LENGTH, "Question too long");
         require(options.length >= MIN_OPTIONS && options.length <= MAX_OPTIONS, "Invalid option count");
         for (uint256 i = 0; i < options.length; i++) {
             require(bytes(options[i]).length > 0, "Empty option");
+            require(bytes(options[i]).length <= MAX_OPTION_LENGTH, "Option too long");
         }
-        require(deadline > block.timestamp, "Deadline must be in the future");
+        require(
+            deadline >= block.timestamp + MIN_DURATION && deadline <= block.timestamp + MAX_DURATION,
+            "Invalid duration"
+        );
 
         pollId = pollCount++;
         PollInfo storage p = polls[pollId];
@@ -125,7 +135,7 @@ contract Poll {
 
         hasVoted[pollId][msg.sender] = true;
         tally[pollId][option] += 1;
-        totalVotes[pollId] += 1;
+        voteCount[pollId] += 1;
 
         emit Voted(pollId, msg.sender, option);
     }
@@ -134,6 +144,7 @@ contract Poll {
 
     /// @notice A poll is cancelled when its creator's key was revoked before the deadline.
     function isCancelled(uint256 pollId) public view returns (bool) {
+        require(pollId < pollCount, "No such poll");
         PollInfo storage p = polls[pollId];
         uint256 revoked = revokedAt[p.creator];
         return revoked != 0 && revoked <= p.deadline;
@@ -154,6 +165,12 @@ contract Poll {
         return (p.creator, p.question, p.options, p.createdAt, p.deadline);
     }
 
+    /// @notice Total votes cast in a poll.
+    function totalVotes(uint256 pollId) external view returns (uint256) {
+        require(pollId < pollCount, "No such poll");
+        return voteCount[pollId];
+    }
+
     /// @notice Votes per option, in the order the options were given.
     function getTally(uint256 pollId) external view returns (uint256[] memory counts) {
         require(pollId < pollCount, "No such poll");
@@ -169,7 +186,7 @@ contract Poll {
         require(pollId < pollCount, "No such poll");
         if (isCancelled(pollId)) return (Outcome.Cancelled, 0);
         if (block.timestamp <= polls[pollId].deadline) return (Outcome.Pending, 0);
-        if (totalVotes[pollId] == 0) return (Outcome.NoVotes, 0);
+        if (voteCount[pollId] == 0) return (Outcome.NoVotes, 0);
 
         uint256 n = polls[pollId].options.length;
         uint256 best = 0;

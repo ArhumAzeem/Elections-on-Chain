@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Revoke a wallet</title>
+</head>
+<body>
+  <h1>Revoke a wallet</h1>
+  <p>This cannot be undone. Sign this message with the wallet's key, using the address exactly as
+    registration status shows it:</p>
+  <pre>Elections on chain: revoke WALLET_ADDRESS</pre>
+  <form method="post" action="/api/revoke">
+    <p><label>Wallet address <input name="wallet" required></label></p>
+    <p><label>Signature <input name="signature" required></label></p>
+    <button>Revoke</button>
+  </form>
+</body>
+</html>

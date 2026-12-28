@@ -3,6 +3,7 @@ pragma solidity ^0.8.24;
 
 import {Test} from "forge-std/Test.sol";
 import {Poll} from "../src/Poll.sol";
+import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {MessageHashUtils} from "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
 
 contract PollTest is Test {
@@ -129,6 +130,23 @@ contract PollTest is Test {
         poll.register(_permit(other, SERVER_KEY, alice));
     }
 
+    function test_RegisterRejectsPermitForAnotherChain() public {
+        uint256 chainId = block.chainid;
+        vm.chainId(chainId + 1);
+        bytes memory permit = _permit(poll, SERVER_KEY, alice);
+        vm.chainId(chainId);
+
+        vm.prank(alice);
+        vm.expectRevert(bytes("Invalid permit"));
+        poll.register(permit);
+    }
+
+    function test_RegisterRejectsMalformedPermit() public {
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(ECDSA.ECDSAInvalidSignatureLength.selector, 2));
+        poll.register(hex"1234");
+    }
+
     function test_RegisterTwiceReverts() public {
         _register(alice);
         vm.prank(alice);
@@ -151,7 +169,7 @@ contract PollTest is Test {
         assertEq(id, 0);
         assertEq(poll.pollCount(), 1);
 
-        _vote(alice, id, 0);
+        _vote(alice, id, 2);
         _vote(bob, id, 2);
 
         (address c, string memory q, string[] memory opts, uint256 createdAt, uint256 dl) = poll.getPoll(id);
@@ -163,16 +181,16 @@ contract PollTest is Test {
         assertEq(dl, createdAt + VOTING);
 
         uint256[] memory counts = poll.getTally(id);
-        assertEq(counts[0], 1);
+        assertEq(counts[0], 0);
         assertEq(counts[1], 0);
-        assertEq(counts[2], 1);
+        assertEq(counts[2], 2);
         assertEq(poll.totalVotes(id), 2);
         assertTrue(poll.hasVoted(id, alice));
 
         vm.warp(dl + 1);
         (Poll.Outcome outcome, uint256 winner) = poll.getResult(id);
-        assertEq(uint256(outcome), uint256(Poll.Outcome.Draw));
-        assertEq(winner, 0);
+        assertEq(uint256(outcome), uint256(Poll.Outcome.Winner));
+        assertEq(winner, 2);
     }
 
     function test_PollTagIsPublic() public view {
@@ -245,11 +263,51 @@ contract PollTest is Test {
         poll.createPoll("", _options2(), block.timestamp + 1 days);
     }
 
-    function test_CreatePollRejectsPastDeadline() public {
+    function test_CreatePollQuestionLengthLimit() public {
         _register(creator);
+        uint256 max = poll.MAX_QUESTION_LENGTH();
+        assertEq(max, 256);
+        uint256 deadline = block.timestamp + 1 days;
+
         vm.prank(creator);
-        vm.expectRevert(bytes("Deadline must be in the future"));
-        poll.createPoll("Q?", _options2(), block.timestamp);
+        poll.createPoll(string(new bytes(max)), _options2(), deadline);
+
+        vm.prank(creator);
+        vm.expectRevert(bytes("Question too long"));
+        poll.createPoll(string(new bytes(max + 1)), _options2(), deadline);
+    }
+
+    function test_CreatePollOptionLengthLimit() public {
+        _register(creator);
+        uint256 max = poll.MAX_OPTION_LENGTH();
+        uint256 deadline = block.timestamp + 1 days;
+        string[] memory o = _options2();
+
+        o[1] = string(new bytes(max));
+        vm.prank(creator);
+        poll.createPoll("Q?", o, deadline);
+
+        o[1] = string(new bytes(max + 1));
+        vm.prank(creator);
+        vm.expectRevert(bytes("Option too long"));
+        poll.createPoll("Q?", o, deadline);
+    }
+
+    function test_CreatePollDurationLimits() public {
+        _register(creator);
+        uint256 shortest = block.timestamp + poll.MIN_DURATION();
+        uint256 longest = block.timestamp + poll.MAX_DURATION();
+
+        _createPoll(creator, shortest);
+        _createPoll(creator, longest);
+
+        vm.prank(creator);
+        vm.expectRevert(bytes("Invalid duration"));
+        poll.createPoll("Q?", _options2(), shortest - 1);
+
+        vm.prank(creator);
+        vm.expectRevert(bytes("Invalid duration"));
+        poll.createPoll("Q?", _options2(), longest + 1);
     }
 
     // ---------------------------------------------------------------- T2: rule-breaking votes
@@ -402,9 +460,15 @@ contract PollTest is Test {
         assertEq(poll.totalVotes(id), 1);
     }
 
-    function test_ResultOfMissingPollReverts() public {
+    function test_ReadsOfMissingPollRevert() public {
         vm.expectRevert(bytes("No such poll"));
         poll.getResult(0);
+        vm.expectRevert(bytes("No such poll"));
+        poll.isCancelled(0);
+        vm.expectRevert(bytes("No such poll"));
+        poll.cancelledAt(0);
+        vm.expectRevert(bytes("No such poll"));
+        poll.totalVotes(0);
     }
 
     // ---------------------------------------------------------------- T4: time travel
@@ -470,6 +534,18 @@ contract PollTest is Test {
         assertEq(poll.totalVotes(id), 1);
     }
 
+    function test_CreatorRevocationAtExactDeadlineCancels() public {
+        uint256 id = _openPoll(_voters1(alice));
+        (,,,, uint256 dl) = poll.getPoll(id);
+
+        vm.warp(dl);
+        vm.prank(creator);
+        poll.revokeKey();
+
+        assertTrue(poll.isCancelled(id));
+        assertEq(poll.cancelledAt(id), dl);
+    }
+
     function test_CreatorRevocationAfterDeadlineDoesNotCancel() public {
         uint256 id = _openPoll(_voters1(alice));
         _vote(alice, id, 1);
@@ -504,5 +580,32 @@ contract PollTest is Test {
 
         assertTrue(poll.hasVoted(id, alice));
         assertEq(poll.getTally(id)[2], 1);
+    }
+
+    // ---------------------------------------------------------------- events
+
+    function test_EmitsEvents() public {
+        Poll quick = new Poll(vm.addr(SERVER_KEY), 0);
+        bytes memory permit = _permit(quick, SERVER_KEY, alice);
+        uint256 deadline = block.timestamp + 1 days;
+        vm.startPrank(alice);
+
+        vm.expectEmit(address(quick));
+        emit Poll.Registered(alice, block.timestamp);
+        quick.register(permit);
+
+        vm.expectEmit(address(quick));
+        emit Poll.PollCreated(0, alice, deadline);
+        quick.createPoll("Q?", _options2(), deadline);
+
+        vm.expectEmit(address(quick));
+        emit Poll.Voted(0, alice, 1);
+        quick.vote(0, 1);
+
+        vm.expectEmit(address(quick));
+        emit Poll.KeyRevoked(alice, block.timestamp);
+        quick.revokeKey();
+
+        vm.stopPrank();
     }
 }

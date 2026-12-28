@@ -1,1 +1,1 @@
-# Elections-on-Chain
+# Elections on chain

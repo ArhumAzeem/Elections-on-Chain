@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Vote</title>
+</head>
+<body>
+  <h1>Vote</h1>
+  <form method="post" action="/api/vote">
+    <p><label>Wallet address <input name="wallet" required></label></p>
+    <p><label>Poll ID <input type="number" name="poll_id" min="0" required></label></p>
+    <p><label>Option number (starts at 0) <input type="number" name="option" min="0" required></label></p>
+    <button>Vote</button>
+  </form>
+</body>
+</html>
